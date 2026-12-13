@@ -1,7 +1,7 @@
 {
   "name": "hri-sorting-study",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Who Needs to Know? Public, private and silent robot error correction - packing-station simulation (AID 466 HRI term project)",
   "type": "module",
   "scripts": {

@@ -1,20 +1,21 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useStudy, useT } from '../state/store'
 import { logger } from '../lib/logger'
 import { audio } from '../lib/audio'
 import { hashString, mulberry32, shuffle } from '../lib/rng'
-import { ROBOTS, type RobotId } from '../config/study'
+import { ROBOTS, TRAINING_RULE, estimatedMinutes, type RobotId } from '../config/study'
 import { Card, Choice, Likert, Question, Vas } from './controls'
 import { RuleCard } from './RuleCard'
 
 export function Consent() {
   const t = useT()
   const setPhase = useStudy((s) => s.setPhase)
+  const params = useStudy((s) => s.session!.params)
   const [age, setAge] = useState(false)
   const [agree, setAgree] = useState(false)
   return (
     <Card title={t('consentTitle')}>
-      <p className="body-text">{t('consentBody')}</p>
+      <p className="body-text">{t('consentBody', { minutes: estimatedMinutes(params) })}</p>
       <label className="check">
         <input type="checkbox" checked={age} onChange={(e) => setAge(e.target.checked)} />
         <span>{t('consentAge')}</span>
@@ -61,7 +62,6 @@ export function Background() {
           options={[
             { value: 'woman', label: t('bgGenderWoman') },
             { value: 'man', label: t('bgGenderMan') },
-            { value: 'other', label: t('bgGenderOther') },
             { value: 'na', label: t('bgGenderNone') },
           ]}
         />
@@ -94,7 +94,7 @@ export function Background() {
 
 export function Instructions() {
   const t = useT()
-  const startTraining = useStudy((s) => s.startTraining)
+  const setPhase = useStudy((s) => s.setPhase)
   const [heard, setHeard] = useState(false)
   return (
     <Card title={t('instrTitle')} wide>
@@ -119,7 +119,24 @@ export function Instructions() {
         </button>
       </div>
       <div className="actions">
-        <button className="btn primary" disabled={!heard} onClick={startTraining}>
+        <button className="btn primary" disabled={!heard} onClick={() => setPhase('trainingIntro')}>
+          {t('continue')}
+        </button>
+      </div>
+    </Card>
+  )
+}
+
+/** The rule is never on screen while sorting, so practice starts with a rule card too. */
+export function TrainingIntro() {
+  const t = useT()
+  const session = useStudy((s) => s.session)!
+  const startTraining = useStudy((s) => s.startTraining)
+  return (
+    <Card kicker={t('practiceTitle')} title={t('practiceRule')}>
+      <RuleCard rule={TRAINING_RULE} seedKey={`${session.participantId}--1`} />
+      <div className="actions">
+        <button className="btn primary" onClick={startTraining} autoFocus>
           {t('startPractice')}
         </button>
       </div>
@@ -130,9 +147,10 @@ export function Instructions() {
 export function TrainingDone() {
   const t = useT()
   const showBatchIntro = useStudy((s) => s.showBatchIntro)
+  const batches = useStudy((s) => s.session!.params.batches)
   return (
     <Card title={t('practiceDone')}>
-      <p className="body-text">{t('practiceDoneBody')}</p>
+      <p className="body-text">{t('practiceDoneBody', { batches })}</p>
       <div className="actions">
         <button className="btn primary" onClick={() => showBatchIntro(0)}>
           {t('startTask')}
@@ -149,7 +167,7 @@ export function BatchIntro() {
   const startBatch = useStudy((s) => s.startBatch)
   const rule = session.cb.ruleOrder[i]
   return (
-    <Card kicker={`${t('batch')} ${i + 1} ${t('of')} 6`} title={t('newRule')}>
+    <Card kicker={`${t('batch')} ${i + 1} ${t('of')} ${session.params.batches}`} title={t('newRule')}>
       <RuleCard rule={rule} seedKey={`${session.participantId}-${i}`} />
       <div className="actions">
         <button className="btn primary" onClick={startBatch} autoFocus>
@@ -171,15 +189,16 @@ export function BatchRating() {
   const [shownAt] = useState(() => performance.now())
   return (
     <Card kicker={`${t('batch')} ${last.index + 1} · ${t('assistant')} ${last.robot}`} title={t('rateTitle')}>
-      <Question label={t('rateEmb')}>
-        <Vas value={emb} onChange={setEmb} low={t('rateEmbLow')} high={t('rateEmbHigh')} />
-        {emb == null && <small className="muted">{t('sliderHint')}</small>}
-      </Question>
       <Question label={t('rateRespect')}>
         <Likert name="respect" value={respect} onChange={setRespect} low={t('disagree')} high={t('agree')} />
       </Question>
       <Question label={t('rateExposure')}>
         <Likert name="exposure" value={exposure} onChange={setExposure} low={t('disagree')} high={t('agree')} />
+      </Question>
+      {/* asked last, identically after every robot (5.5: same question and timing across policies) */}
+      <Question label={t('rateEmb')}>
+        <Vas value={emb} onChange={setEmb} low={t('rateEmbLow')} high={t('rateEmbHigh')} />
+        {emb == null && <small className="muted">{t('sliderHint')}</small>}
       </Question>
       <div className="actions">
         <button
@@ -274,7 +293,10 @@ export function PostStudy() {
         <div className="rating-grid">
           {items.map((k) => (
             <div key={k} className="rating-row">
-              <span className="rating-label">{t(k)}</span>
+              <span className="rating-label">
+                {t(k)}
+                <small>{t(`def_${k}`)}</small>
+              </span>
               <Likert name={k} value={r[k] ?? null} onChange={(v) => setRatings((p) => ({ ...p, [robot]: { ...p[robot], [k]: v } }))} low={t('notAtAll')} high={t('veryMuch')} />
             </div>
           ))}
@@ -328,7 +350,9 @@ export function PostStudy() {
   }
 
   const robotOpts = [...ROBOTS.map((id) => ({ value: id, label: `${t('assistant')} ${id}` })), { value: 'none', label: t('mcNone') }, { value: 'dontknow', label: t('mcDontKnow') }]
-  const allMc = ['public', 'private', 'silent', 'othersHear'].every((k) => mc[k]) && notice != null
+  // remote participants: nobody assigned the bystander condition, so it is asked
+  const askNearby = session.bystander === 'uncontrolled'
+  const allMc = ['public', 'private', 'silent', 'othersHear', ...(askNearby ? ['nearby'] : [])].every((k) => mc[k]) && notice != null
   return (
     <Card title={t('checksTitle')} wide>
       <Question label={t('mcPublic')}>
@@ -351,6 +375,18 @@ export function PostStudy() {
           ]}
         />
       </Question>
+      {askNearby && (
+        <Question label={t('mcNearby')}>
+          <Choice
+            value={mc.nearby ?? null}
+            onChange={(v) => setMc((p) => ({ ...p, nearby: v }))}
+            options={[
+              { value: 'yes', label: t('yes') },
+              { value: 'no', label: t('no') },
+            ]}
+          />
+        </Question>
+      )}
       <Question label={t('mcNotice')}>
         <Likert name="notice" value={notice} onChange={setNotice} low={t('notAtAll')} high={t('veryMuch')} />
       </Question>
@@ -367,6 +403,7 @@ export function PostStudy() {
               privateRobot: mc.private,
               silentRobot: mc.silent,
               othersCouldHear: mc.othersHear,
+              ...(askNearby ? { personNearby: mc.nearby } : {}),
               silentNoticed: notice,
               silentInterpretation: interp.trim(),
               correctPublic: mc.public === 'A',
@@ -383,11 +420,35 @@ export function PostStudy() {
   )
 }
 
+/** Link sessions: nobody else is watching the log, so the participant sees when it is safe to leave. */
+function SaveStatus() {
+  const t = useT()
+  const session = useStudy((s) => s.session)
+  const [status, setStatus] = useState(logger.status())
+  useEffect(() => {
+    setStatus(logger.status())
+    return logger.subscribe(setStatus)
+  }, [])
+  if (!session?.viaLink) return null
+  return (
+    <div className="save-status">
+      <b className="mono">{t('yourId', { id: session.participantId })}</b>
+      {status.pending === 0 ? <span className="ok">{t('saved')}</span> : <span className={status.online ? 'muted' : 'warn'}>{t(status.online ? 'saving' : 'saveProblem')}</span>}
+      {!status.online && status.pending > 0 && (
+        <button className="btn small" onClick={() => logger.downloadBackup()}>
+          {t('downloadBackup')}
+        </button>
+      )}
+    </div>
+  )
+}
+
 export function Debrief() {
   const t = useT()
   return (
     <Card title={t('debriefTitle')}>
       <p className="body-text">{t('debriefBody')}</p>
+      <SaveStatus />
     </Card>
   )
 }
@@ -397,6 +458,7 @@ export function Stopped() {
   return (
     <Card title={t('stoppedTitle')}>
       <p className="body-text">{t('stoppedBody')}</p>
+      <SaveStatus />
     </Card>
   )
 }

@@ -9,9 +9,20 @@
 import type { Lang } from '../config/study'
 
 export type Channel = 'headphones' | 'public'
-export type LineKey = 'correct-red' | 'correct-blue' | 'correct-yellow' | 'greeting' | 'training-greeting' | 'headphone-check' | 'speaker-check'
+const LINE_KEYS = [
+  'correct-red',
+  'correct-blue',
+  'correct-yellow',
+  'greeting-A',
+  'greeting-B',
+  'greeting-C',
+  'training-greeting',
+  'headphone-check',
+  'speaker-check',
+] as const
+export type LineKey = (typeof LINE_KEYS)[number]
 
-const LINE_KEYS: LineKey[] = ['correct-red', 'correct-blue', 'correct-yellow', 'greeting', 'training-greeting', 'headphone-check', 'speaker-check']
+const MAX_LINE_MS = 10000
 
 type SinkAudio = HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }
 
@@ -23,7 +34,8 @@ export interface PlayResult {
   /** performance.now() when the speaker copy started (public only). */
   speakerStartedAt?: number
   durationMs: number
-  sinkOk: boolean
+  /** Playback error on either output, if any. */
+  error: string | null
 }
 
 class AudioEngine {
@@ -35,6 +47,9 @@ class AudioEngine {
   private hp = new Map<string, SinkAudio>()
   private sp = new Map<string, SinkAudio>()
   private ctx: AudioContext | null = null
+  private configKey = ''
+  private files = new Map<string, Promise<string>>()
+  /** Last routing/playback problem since the outputs were configured. */
   lastError: string | null = null
 
   get sinkSupported() {
@@ -42,6 +57,10 @@ class AudioEngine {
   }
 
   async configure(opts: { lang: Lang; headphonesId: string; speakersId: string; speakerVolume?: number; headphoneVolume?: number }) {
+    const key = JSON.stringify(opts)
+    if (key === this.configKey && !this.lastError) return
+    this.configKey = key
+    this.lastError = null
     this.lang = opts.lang
     this.headphonesId = opts.headphonesId
     this.speakersId = opts.speakersId
@@ -50,20 +69,43 @@ class AudioEngine {
     this.hp.clear()
     this.sp.clear()
     await Promise.all(
-      LINE_KEYS.flatMap((k) => [this.element(this.hp, k, this.headphonesId, this.headphoneVolume), this.element(this.sp, k, this.speakersId, this.speakerVolume)]),
+      LINE_KEYS.flatMap((k) => [
+        this.element(this.hp, k, 'headphones', this.headphonesId, this.headphoneVolume),
+        this.element(this.sp, k, 'speakers', this.speakersId, this.speakerVolume),
+      ]),
     )
     await this.setupCtx()
   }
 
-  private async element(map: Map<string, SinkAudio>, key: LineKey, sink: string, volume: number) {
-    const el = new Audio(`/audio/${this.lang}/${key}.wav`) as SinkAudio
+  /**
+   * Lines are downloaded completely before the session and played from memory,
+   * so that network delays (online version) never shift a robot's speech onset.
+   */
+  private file(key: string): Promise<string> {
+    const url = `/audio/${this.lang}/${key}.wav`
+    let p = this.files.get(url)
+    if (!p) {
+      p = fetch(url)
+        .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(`HTTP ${r.status}`))))
+        .then((b) => URL.createObjectURL(b))
+        .catch(() => {
+          this.files.delete(url) // retry next time, stream it for now
+          return url
+        })
+      this.files.set(url, p)
+    }
+    return p
+  }
+
+  private async element(map: Map<string, SinkAudio>, key: LineKey, role: string, sink: string, volume: number) {
+    const el = new Audio(await this.file(key)) as SinkAudio
     el.preload = 'auto'
     el.volume = volume
     if (this.sinkSupported && sink && sink !== 'default') {
       try {
         await el.setSinkId!(sink)
       } catch (e) {
-        this.lastError = `setSinkId failed: ${(e as Error).message}`
+        this.lastError = `Cannot use the selected ${role}: ${(e as Error).message}`
       }
     }
     el.load()
@@ -81,38 +123,60 @@ class AudioEngine {
     }
   }
 
-  /** Plays a recorded line. Resolves when playback ENDS. onStart fires at actual onset. */
+  /**
+   * Plays a recorded line. 'headphones' uses the headphones only; 'public' uses
+   * headphones and speakers together. Resolves when BOTH outputs have ended (or
+   * failed), so one failing output never cuts the other one off.
+   */
   play(key: LineKey, channel: Channel, onStart?: (r: PlayResult) => void): Promise<PlayResult> {
+    const res: PlayResult = { key, channel, startedAt: 0, durationMs: 0, error: null }
     const hp = this.hp.get(key) ?? (new Audio(`/audio/${this.lang}/${key}.wav`) as SinkAudio)
     const sp = channel === 'public' ? this.sp.get(key) : undefined
-    return new Promise((resolve) => {
-      const res: PlayResult = { key, channel, startedAt: 0, durationMs: 0, sinkOk: !this.lastError }
-      hp.currentTime = 0
-      if (sp) sp.currentTime = 0
-      const onPlaying = () => {
-        res.startedAt = performance.now()
-        res.durationMs = Math.round((hp.duration || 0) * 1000)
-        onStart?.(res)
-      }
-      const onSpPlaying = () => (res.speakerStartedAt = performance.now())
-      const done = () => {
-        hp.removeEventListener('playing', onPlaying)
-        hp.removeEventListener('ended', done)
-        sp?.removeEventListener('playing', onSpPlaying)
-        resolve(res)
-      }
-      hp.addEventListener('playing', onPlaying, { once: true })
-      hp.addEventListener('ended', done, { once: true })
-      sp?.addEventListener('playing', onSpPlaying, { once: true })
-      // Start both outputs in the same task so onsets are as close as possible.
-      const ps = [hp.play(), sp?.play()]
-      ps.forEach((p) =>
-        p?.catch((e: Error) => {
-          this.lastError = e.message
+    let started = false
+    const first = (el: SinkAudio) => {
+      if (started) return
+      started = true
+      res.durationMs = Math.round((el.duration || 0) * 1000)
+      onStart?.(res)
+    }
+    const one = (el: SinkAudio, role: string, onPlaying: () => void) =>
+      new Promise<void>((resolve) => {
+        el.currentTime = 0
+        const playing = () => {
+          onPlaying()
+          first(el)
+        }
+        const done = () => {
+          clearTimeout(guard)
+          el.removeEventListener('playing', playing)
+          el.removeEventListener('ended', done)
+          el.removeEventListener('error', failed)
+          resolve()
+        }
+        const failed = (e?: unknown) => {
+          const msg = e instanceof Error ? e.message : (el.error?.message ?? 'playback failed')
+          res.error = this.lastError = `${role}: ${msg}`
           done()
-        }),
-      )
-    })
+        }
+        // a vanished output may never fire 'ended'; the task must not hang on it
+        const guard = window.setTimeout(() => failed(new Error('did not finish')), MAX_LINE_MS)
+        el.addEventListener('playing', playing, { once: true })
+        el.addEventListener('ended', done, { once: true })
+        el.addEventListener('error', failed, { once: true })
+        el.play().catch(failed)
+      })
+    // Start both outputs in the same task so onsets are as close as possible.
+    const outputs = [one(hp, 'headphones', () => (res.startedAt = performance.now()))]
+    if (sp) outputs.push(one(sp, 'speakers', () => (res.speakerStartedAt = performance.now())))
+    return Promise.all(outputs).then(() => res)
+  }
+
+  /** Plays the speaker check on the room speakers only (researcher setup). */
+  testSpeakers() {
+    const el = this.sp.get('speaker-check')
+    if (!el) return Promise.resolve()
+    el.currentTime = 0
+    return el.play().catch((e: Error) => void (this.lastError = `speakers: ${e.message}`))
   }
 
   /** Short synthesized UI sounds - headphones only, identical in all conditions. */
@@ -171,15 +235,38 @@ class AudioEngine {
 
 export const audio = new AudioEngine()
 
-export async function listOutputs(requestLabels = false): Promise<MediaDeviceInfo[]> {
+/**
+ * Selectable outputs. Browsers hide device IDs and names until a one-off media
+ * permission is granted, and then also list "default" aliases; both are left
+ * out so that every entry is one real device.
+ */
+export async function listOutputs(requestLabels = false): Promise<{ devices: MediaDeviceInfo[]; systemDefault: string | null }> {
   if (requestLabels) {
-    // Device names are only exposed after a media permission grant. The stream
-    // is stopped immediately - nothing is recorded (proposal 5.6).
+    // The stream is stopped immediately - nothing is recorded (proposal 5.6).
     try {
       const s = await navigator.mediaDevices.getUserMedia({ audio: true })
       s.getTracks().forEach((t) => t.stop())
     } catch {}
   }
-  const all = await navigator.mediaDevices.enumerateDevices()
-  return all.filter((d) => d.kind === 'audiooutput')
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'audiooutput')
+  const devices = all.filter((d) => d.deviceId && d.label && d.deviceId !== 'default' && d.deviceId !== 'communications')
+  // The alias is labelled "Default - <device name>".
+  const alias = all.find((d) => d.deviceId === 'default')?.label ?? ''
+  return { devices, systemDefault: devices.find((d) => alias.endsWith(d.label))?.deviceId ?? null }
+}
+
+const HEADPHONES = /head(phone|set)|ear(phone|bud|pod)|airpod|buds|kulakl|bluetooth|usb/i
+const SPEAKERS = /speaker|hoparl/i
+const VIRTUAL = /teams|zoom|blackhole|multi-output|aggregate|virtual|loopback/i
+
+/** Bluetooth headphones add ~150-250 ms output latency the page cannot measure. */
+export const isBluetooth = (label?: string) => !!label && /bluetooth|airpod/i.test(label)
+
+/** Best guess for the two outputs; the researcher confirms it by listening. */
+export function suggestOutputs(devices: MediaDeviceInfo[]): { headphones?: string; speakers?: string } {
+  const real = devices.filter((d) => !VIRTUAL.test(d.label))
+  // e.g. macOS "External Headphones (Built-in)", "MacBook Air Speakers (Built-in)"
+  const headphones = real.find((d) => HEADPHONES.test(d.label) && !SPEAKERS.test(d.label))
+  const speakers = real.find((d) => SPEAKERS.test(d.label))
+  return { headphones: headphones?.deviceId, speakers: speakers?.deviceId }
 }

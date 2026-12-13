@@ -20,26 +20,27 @@ export interface Counterbalance {
   robotOrder: RobotId[]
   /** Rule used in each of the 6 batches. */
   ruleOrder: SortingRule[]
-  /** Which robot stands at dock 0 (left), 1 (centre), 2 (right). */
+  /** Which robot stands at dock 0 (left), 1 (centre), 2 (right): always A, B, C. */
   dockOrder: RobotId[]
 }
 
 /**
  * cbIndex = participant number - 1. Within every block of 6 participants all
  * robot orders and all rule-square rows occur once; the pairing between them
- * shifts by one row per block, and dock positions rotate independently.
+ * shifts by one row per block. Standing positions are the same for everyone
+ * (A, B, C from left to right), which deviates from proposal 5.4 ("on-screen
+ * position will be balanced"): position is confounded with the robot label.
  */
 export function counterbalance(cbIndex: number): Counterbalance {
   const i = ((cbIndex % 36) + 36) % 36
   const block = Math.floor(i / 6)
   const perm = PERMUTATIONS[i % 6]
   const ruleRow = williamsRow((i + block) % 6)
-  const dockOrder = PERMUTATIONS[(i + 2 * block + 3) % 6]
   return {
     cbIndex,
     robotOrder: [...perm, ...perm],
     ruleOrder: ruleRow.map((r) => RULES[r]),
-    dockOrder,
+    dockOrder: [...ROBOTS],
   }
 }
 

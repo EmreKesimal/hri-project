@@ -1,0 +1,102 @@
+<!doctype html>
+<!-- Dev-only audio routing check (npm run dev → http://localhost:5173/audio-diag.html). Not part of the build. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Audio routing check</title>
+    <style>
+      body { font: 15px/1.45 system-ui, sans-serif; max-width: 760px; margin: 24px auto; padding: 0 16px; }
+      button { font: inherit; padding: 6px 12px; margin: 4px 6px 4px 0; cursor: pointer; }
+      select { font: inherit; min-width: 320px; }
+      pre { background: #f3f3f3; padding: 10px; white-space: pre-wrap; font-size: 12px; }
+      label { display: block; margin: 8px 0; }
+      h2 { margin-top: 28px; font-size: 17px; }
+    </style>
+  </head>
+  <body>
+    <h1>Audio routing check</h1>
+    <p>1. Plug in the headphones. 2. Press <b>Find outputs</b> and allow the microphone (nothing is recorded).</p>
+    <button id="find">Find outputs</button>
+    <label>Headphones <select id="hp"></select></label>
+    <label>Speakers <select id="sp"></select></label>
+
+    <h2>A. Raw tones (no app code)</h2>
+    <p>Low tone → headphones, high tone → speakers.</p>
+    <button id="toneHp">Low tone on headphones</button>
+    <button id="toneSp">High tone on speakers</button>
+    <button id="toneBoth">Both at once</button>
+
+    <h2>B. App audio engine (src/lib/audio.ts)</h2>
+    <button id="eHp">headphone-check → headphones</button>
+    <button id="eSp">speaker-check → speakers only</button>
+    <button id="ePub">correct-blue → public (Robot A)</button>
+    <button id="ePriv">correct-blue → headphones (Robot B)</button>
+    <button id="eSfx">SFX "correct"</button>
+
+    <h2>Log</h2>
+    <pre id="log"></pre>
+
+    <script type="module">
+      import { audio, listOutputs, suggestOutputs } from '/src/lib/audio.ts'
+      const $ = (id) => document.getElementById(id)
+      const log = (...a) => ($('log').textContent = a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x, null, 1))).join(' ') + '\n' + $('log').textContent)
+      window.__diag = { audio, log: () => $('log').textContent }
+      let devices = []
+
+      async function find() {
+        const r = await listOutputs(true)
+        devices = r.devices
+        const g = suggestOutputs(devices)
+        for (const [id, pick] of [['hp', g.headphones], ['sp', g.speakers]]) {
+          $(id).innerHTML = '<option value="default">System default</option>' + devices.map((d) => `<option value="${d.deviceId}">${d.label}</option>`).join('')
+          if (pick) $(id).value = pick
+        }
+        log('outputs', devices.map((d) => `${d.label} [${d.deviceId.slice(0, 8)}]`), 'systemDefault', r.systemDefault?.slice(0, 8) ?? null, 'guess', { hp: g.headphones?.slice(0, 8), sp: g.speakers?.slice(0, 8) })
+      }
+      $('find').onclick = () => find().catch((e) => log('find failed', String(e)))
+      navigator.mediaDevices.addEventListener('devicechange', () => log('devicechange'))
+
+      async function tone(sink, freq) {
+        const ctx = new AudioContext()
+        try {
+          if (sink !== 'default') await ctx.setSinkId(sink)
+        } catch (e) {
+          log('ctx.setSinkId failed', String(e))
+        }
+        const o = ctx.createOscillator()
+        const g = ctx.createGain()
+        o.frequency.value = freq
+        g.gain.value = 0.15
+        o.connect(g).connect(ctx.destination)
+        o.start()
+        o.stop(ctx.currentTime + 1.2)
+        o.onended = () => ctx.close()
+        log(`tone ${freq} Hz → ${label(sink)} (ctx.sinkId=${String(ctx.sinkId).slice(0, 8) || 'default'})`)
+      }
+      const label = (id) => devices.find((d) => d.deviceId === id)?.label ?? 'System default'
+      $('toneHp').onclick = () => tone($('hp').value, 330)
+      $('toneSp').onclick = () => tone($('sp').value, 990)
+      $('toneBoth').onclick = () => (tone($('hp').value, 330), tone($('sp').value, 990))
+
+      async function cfg() {
+        audio.unlock()
+        await audio.configure({ lang: 'en', headphonesId: $('hp').value, speakersId: $('sp').value })
+        const sinks = (m) => [...m.entries()].map(([k, el]) => `${k}:${el.sinkId ? el.sinkId.slice(0, 8) : 'default'}`).join(' ')
+        log('configured; lastError =', audio.lastError, '\n  hp elements', sinks(audio.hp), '\n  sp elements', sinks(audio.sp))
+      }
+      const run = (fn) => async () => {
+        try {
+          await cfg()
+          const r = await fn()
+          log('result', r ?? null, 'lastError', audio.lastError)
+        } catch (e) {
+          log('error', String(e))
+        }
+      }
+      $('eHp').onclick = run(() => audio.play('headphone-check', 'headphones'))
+      $('eSp').onclick = run(() => audio.testSpeakers())
+      $('ePub').onclick = run(() => audio.play('correct-blue', 'public'))
+      $('ePriv').onclick = run(() => audio.play('correct-blue', 'headphones'))
+      $('eSfx').onclick = run(() => audio.sfx('correct'))
+    </script>
+  </body>

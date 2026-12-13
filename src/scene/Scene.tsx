@@ -1,5 +1,5 @@
 import { Suspense, useEffect, useMemo } from 'react'
-import { Canvas, useThree } from '@react-three/fiber'
+import { advance, Canvas, useThree } from '@react-three/fiber'
 import { Environment, Lightformer } from '@react-three/drei'
 import { EffectComposer, N8AO, Bloom, Vignette, ToneMapping, SMAA } from '@react-three/postprocessing'
 import { ToneMappingMode } from 'postprocessing'
@@ -10,6 +10,7 @@ import { Warehouse } from './Warehouse'
 import { Workstation } from './Workstation'
 import { Packages } from './Packages'
 import { Robot } from './Robot'
+import { targetFps } from './activity'
 
 /**
  * Fixed participant viewpoint. On narrower screens the vertical FOV widens so
@@ -26,6 +27,35 @@ function CameraRig() {
     camera.lookAt(...LAYOUT.camera.target)
     camera.updateProjectionMatrix()
   }, [camera, aspect])
+  return null
+}
+
+/**
+ * Drives the render loop at the rate the scene needs (see targetFps). Shadow
+ * maps are redrawn with every full-rate frame and otherwise twice per second.
+ */
+function FrameGovernor() {
+  const gl = useThree((s) => s.gl)
+  useEffect(() => {
+    gl.shadowMap.autoUpdate = false
+    let raf = 0
+    let last = 0
+    let lastShadow = 0
+    const loop = (now: number) => {
+      raf = requestAnimationFrame(loop)
+      const fps = targetFps()
+      // small tolerance so that 60 and 30 fps lock onto a 60 Hz display
+      if (now - last < 1000 / fps - 4) return
+      last = now
+      if (fps >= 60 || now - lastShadow > 500) {
+        gl.shadowMap.needsUpdate = true
+        lastShadow = now
+      }
+      advance(now / 1000)
+    }
+    raf = requestAnimationFrame(loop)
+    return () => cancelAnimationFrame(raf)
+  }, [gl])
   return null
 }
 
@@ -96,7 +126,7 @@ function Effects({ quality }: { quality: 'high' | 'low' }) {
   if (quality === 'low') return null
   return (
     <EffectComposer multisampling={0} enableNormalPass={false}>
-      <N8AO halfRes aoRadius={0.6} intensity={2.2} distanceFalloff={0.6} quality="medium" />
+      <N8AO halfRes aoRadius={0.6} intensity={2.2} distanceFalloff={0.6} quality="low" />
       <Bloom mipmapBlur intensity={0.55} luminanceThreshold={1.0} luminanceSmoothing={0.2} />
       <ToneMapping mode={ToneMappingMode.AGX} />
       <Vignette offset={0.28} darkness={0.45} />
@@ -111,8 +141,9 @@ export function Scene() {
   return (
     <Canvas
       shadows={{ type: THREE.PCFSoftShadowMap }}
-      dpr={quality === 'high' ? [1, 1.5] : 1}
-      gl={{ antialias: quality === 'low', powerPreference: 'high-performance', toneMapping: quality === 'low' ? THREE.AgXToneMapping : THREE.NoToneMapping }}
+      frameloop="never" // FrameGovernor renders
+      dpr={quality === 'high' ? [1, 1.25] : 1}
+      gl={{ antialias: quality === 'low', toneMapping: quality === 'low' ? THREE.AgXToneMapping : THREE.NoToneMapping }}
       camera={{ fov: LAYOUT.camera.fov, near: 0.05, far: 80, position: [...LAYOUT.camera.position] }}
       onCreated={(state) => {
         setSceneReady()
@@ -121,6 +152,7 @@ export function Scene() {
     >
       <color attach="background" args={['#aeb4b7']} />
       <fog attach="fog" args={['#aeb4b7', 12, 34]} />
+      <FrameGovernor />
       <CameraRig />
       <Lights quality={quality} />
       <Suspense fallback={null}>

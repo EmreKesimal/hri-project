@@ -9,6 +9,7 @@ import * as THREE from 'three'
 import { LAYOUT } from '../config/study'
 import { useStudy, type ActorId, type Gaze } from '../state/store'
 import { chestTexture } from './textures'
+import { motion } from './activity'
 
 // ---- shared geometry -------------------------------------------------------
 const lathe = (pts: [number, number][], seg = 64) => new THREE.LatheGeometry(pts.map(([x, y]) => new THREE.Vector2(x, y)), seg)
@@ -163,6 +164,7 @@ export function Robot({ id, dock, label }: Props) {
     const isActive = st.activeRobot === id
     const [tx, tz] = isActive ? LAYOUT.workstation : dock
     const t = state.clock.elapsedTime + s.phase
+    const gaze = st.gaze[id]
 
     // ---- locomotion: turn toward goal, drive, then face the participant (+z)
     if (import.meta.env.DEV && (window as unknown as { __fastRobots?: boolean }).__fastRobots) {
@@ -209,14 +211,16 @@ export function Robot({ id, dock, label }: Props) {
     body.current.rotation.x = THREE.MathUtils.clamp(s.lean, -0.06, 0.06)
     body.current.position.y = Math.sin(t * 1.6) * 0.0025 // servo "breathing"
 
+    // head turns and driving are shown at the full frame rate
+    if (moving || Math.abs(s.v) > 0.01 || (gaze && gaze.kind !== 'neutral')) motion.until = performance.now() + 400
+
     // ---- status ring colour (identical semantics for every robot)
     const target = moving ? RING_MOVING : isActive ? RING_ACTIVE : RING_IDLE
     mats.ring.emissive.lerp(target, 1 - Math.exp(-5 * dt))
     mats.ring.emissiveIntensity = isActive || moving ? 2.4 : 1.1 + Math.sin(t * 1.3) * 0.5
 
     // ---- gaze: head yaw/pitch toward a world point
-    const g = st.gaze[id]
-    gazePoint(g, isActive && !moving, tmp.v, root.current.position)
+    gazePoint(gaze, isActive && !moving, tmp.v, root.current.position)
     tmp.w.copy(tmp.v)
     root.current.worldToLocal(tmp.w)
     const lx = tmp.w.x
@@ -233,7 +237,7 @@ export function Robot({ id, dock, label }: Props) {
     pitchT += Math.sin(t * 0.53) * 0.015
     yawT = THREE.MathUtils.clamp(yawT, -1.3, 1.3)
     pitchT = THREE.MathUtils.clamp(pitchT, -0.6, 0.45)
-    const headSpeed = g && g.kind !== 'neutral' ? 7 : 4
+    const headSpeed = gaze && gaze.kind !== 'neutral' ? 7 : 4
     s.yawHead = damp(s.yawHead, yawT, headSpeed, dt)
     s.pitchHead = damp(s.pitchHead, pitchT, headSpeed, dt)
     headYaw.current.rotation.y = s.yawHead

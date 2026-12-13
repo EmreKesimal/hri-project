@@ -1,0 +1,62 @@
+# Online version on the shared Hetzner server (/opt/hri).
+# Runs the stock Node image with the files built on the Mac; nothing is built on the server.
+# No host ports: Coolify's Traefik reaches the container over the "coolify" network.
+# All names start with "hri-" so they cannot collide with the other projects there
+# (on a shared network even the service name becomes a DNS name).
+name: hri
+
+services:
+  hri-study:
+    image: node:22-alpine
+    container_name: hri-study
+    command: ["node", "--max-old-space-size=128", "/app/server/index.mjs"]
+    restart: unless-stopped
+    init: true
+    user: "1000:1000"
+    read_only: true
+    tmpfs: ["/tmp:size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      STUDY_PORT: "3000"
+      STUDY_DATA_DIR: /data
+      STUDY_MAX_DB_MB: "300"
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD in .env}
+    volumes:
+      - ./app:/app:ro
+      - ./data:/data
+    networks: [coolify]
+    # hard limits: the study can never take resources from the other projects
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 60s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging:
+      driver: json-file
+      options: { max-size: "5m", max-file: "2" }
+    labels:
+      traefik.enable: "${HRI_PUBLIC:-false}"
+      traefik.docker.network: coolify
+      traefik.http.services.hri-study.loadbalancer.server.port: "3000"
+      traefik.http.middlewares.hri-https.redirectscheme.scheme: https
+      traefik.http.routers.hri-http.entryPoints: http
+      traefik.http.routers.hri-http.rule: Host(`${HRI_HOST:?set HRI_HOST in .env}`)
+      traefik.http.routers.hri-http.middlewares: hri-https
+      traefik.http.routers.hri-http.service: hri-study
+      traefik.http.routers.hri-https.entryPoints: https
+      traefik.http.routers.hri-https.rule: Host(`${HRI_HOST}`)
+      traefik.http.routers.hri-https.tls: "true"
+      traefik.http.routers.hri-https.tls.certresolver: letsencrypt
+      traefik.http.routers.hri-https.service: hri-study
+
+networks:
+  coolify:
+    external: true

@@ -1,14 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLang, useStudy, useT } from '../state/store'
 import { scheduler } from '../lib/scheduler'
-import { binLabel, ordinal } from '../config/i18n'
-import { CodeWithTarget, RuleCard, RuleMapping } from './RuleCard'
+import { binLabel } from '../config/i18n'
 
 function TimeBar() {
   const task = useStudy((s) => s.task)
   const bar = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    let raf = 0
     const tick = () => {
       const st = useStudy.getState().task
       const el = bar.current
@@ -19,10 +17,9 @@ function TimeBar() {
         el.dataset.level = frac < 0.25 ? 'low' : frac < 0.5 ? 'mid' : 'ok'
         el.parentElement!.dataset.active = String(st.stage === 'ready')
       }
-      raf = requestAnimationFrame(tick)
     }
-    raf = requestAnimationFrame(tick)
-    return () => cancelAnimationFrame(raf)
+    const id = window.setInterval(tick, 33)
+    return () => clearInterval(id)
   }, [])
   if (!task) return null
   return (
@@ -87,28 +84,19 @@ export function Captions() {
 
 export function Hud() {
   const t = useT()
-  const lang = useLang()
   const phase = useStudy((s) => s.phase)
   const task = useStudy((s) => s.task)
-  const requestHelp = useStudy((s) => s.requestHelp)
-  const paused = useStudy((s) => s.paused)
   const activeRobot = useStudy((s) => s.activeRobot)
+  const batches = useStudy((s) => s.session?.params.batches)
   if (!task || (phase !== 'batch' && phase !== 'training')) return null
   const waiting = task.stage === 'robotArriving' || task.stage === 'greeting'
   const robotLabel = task.robot === 'T' ? t('practiceTitle') : `${t('assistant')} ${task.robot}`
   return (
     <div className="hud">
       <div className="panel batch-panel">
-        <div className="panel-label">{phase === 'training' ? t('practiceTitle') : `${t('batch')} ${task.batchIndex + 1} ${t('of')} 6`}</div>
+        <div className="panel-label">{phase === 'training' ? t('practiceTitle') : `${t('batch')} ${task.batchIndex + 1} ${t('of')} ${batches}`}</div>
         <div className="batch-robot">{robotLabel}</div>
         <Progress />
-      </div>
-      <div className="panel rule-panel">
-        <div className="panel-label">{t('ruleLook', { pos: ordinal(lang, task.rule.position) })}</div>
-        <RuleMapping rule={task.rule} compact />
-        <button className="btn ghost help-btn" disabled={paused} onClick={requestHelp}>
-          {t('showRule')}
-        </button>
       </div>
       <Scanner />
       {waiting && activeRobot !== task.robot && <div className="waiting">{t('waitingAssistant')}</div>}
@@ -118,38 +106,10 @@ export function Hud() {
   )
 }
 
-export function HelpOverlay() {
-  const t = useT()
-  const reason = useStudy((s) => s.pauseReason)
-  const task = useStudy((s) => s.task)
-  const close = useStudy((s) => s.closeHelp)
-  const session = useStudy((s) => s.session)
-  if (reason !== 'help' || !task) return null
-  const item = task.items[task.idx]
-  return (
-    <div className="overlay dim">
-      <div className="card">
-        <RuleCard rule={task.rule} seedKey={`${session?.participantId}-${task.batchIndex}`} />
-        {item && ['ready', 'resort'].includes(task.stage) && (
-          <div className="help-current">
-            <div className="example-label">{t('scanner')}</div>
-            <CodeWithTarget code={item.code} index={-1} />
-          </div>
-        )}
-        <div className="actions">
-          <button className="btn primary" onClick={close} autoFocus>
-            {t('close')}
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export function PauseControl() {
   const t = useT()
   const phase = useStudy((s) => s.phase)
-  const reason = useStudy((s) => s.pauseReason)
+  const paused = useStudy((s) => s.paused)
   const pause = useStudy((s) => s.pause)
   const resume = useStudy((s) => s.resume)
   const stop = useStudy((s) => s.stopSession)
@@ -157,13 +117,13 @@ export function PauseControl() {
   if (phase === 'setup' || phase === 'debrief' || phase === 'stopped') return null
   return (
     <>
-      <button className="pause-btn" aria-label={t('paused')} onClick={pause} disabled={!!reason}>
+      <button className="pause-btn" aria-label={t('paused')} onClick={pause} disabled={paused}>
         <svg viewBox="0 0 24 24" width="18" height="18">
           <rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" />
           <rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" />
         </svg>
       </button>
-      {reason === 'pause' && (
+      {paused && (
         <div className="overlay dim">
           <div className="card">
             <h1>{t('paused')}</h1>

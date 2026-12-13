@@ -8,46 +8,40 @@ import { useStudy } from '../state/store'
 import { logger } from '../lib/logger'
 import { audio } from '../lib/audio'
 import { scheduler } from '../lib/scheduler'
+import { useAuth } from '../lib/api'
 
 export function ResearcherPanel() {
   const [open, setOpen] = useState(false)
   const [status, setStatus] = useState({ online: true, pending: 0, total: 0 })
   const s = useStudy()
-  useEffect(() => logger.subscribe(setStatus) as unknown as () => void, [])
+  const admin = useAuth((a) => a.admin)
+  useEffect(() => logger.subscribe(setStatus), [])
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey && e.shiftKey && e.code === 'KeyR') {
+      // participants on a link must not be able to open this
+      if (admin && e.ctrlKey && e.shiftKey && e.code === 'KeyR') {
         e.preventDefault()
         setOpen((o) => !o)
       }
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [admin])
 
   if (!open) {
     // a 6px dot in the corner lets the researcher see at a glance that logging works
-    return s.session ? <div className={`log-dot ${status.online ? 'ok' : 'bad'}`} title="Ctrl+Shift+R" /> : null
+    return s.session && admin ? <div className={`log-dot ${status.online ? 'ok' : 'bad'}`} title="Ctrl+Shift+R" /> : null
   }
 
   /** Pilot-testing shortcut; every jump is written to the event log. */
   const jump = (to: number | 'post') => {
     scheduler.clearAll()
-    useStudy.setState({ paused: false, pauseReason: null, speaking: null, feedback: null })
+    useStudy.setState({ paused: false, speaking: null, feedback: null })
     logger.log('researcher_jump', { to })
     if (to === 'post') {
       useStudy.setState({ task: null, activeRobot: null })
       s.setPhase('post')
     } else s.showBatchIntro(to)
-  }
-
-  const download = () => {
-    const data = logger.exportLocal()
-    if (!data) return
-    const a = document.createElement('a')
-    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
-    a.download = `backup-${logger.sessionId}.json`
-    a.click()
   }
 
   return (
@@ -66,7 +60,7 @@ export function ResearcherPanel() {
         <dt>Active robot</dt>
         <dd>{s.activeRobot ?? '—'}{s.task?.policy ? ` (${s.task.policy})` : ''}</dd>
         <dt>Batch stats</dt>
-        <dd>{s.task ? `err ${s.task.stats.errors} · resp ${s.task.stats.responses} · t/o ${s.task.stats.timeouts} · help ${s.task.stats.helpRequests}` : '—'}</dd>
+        <dd>{s.task ? `err ${s.task.stats.errors} · resp ${s.task.stats.responses} · t/o ${s.task.stats.timeouts}` : '—'}</dd>
         <dt>Log</dt>
         <dd className={status.online ? 'ok' : 'warn'}>{status.online ? 'server OK' : 'server offline (local backup)'} · {status.total} events · {status.pending} pending</dd>
         <dt>Audio</dt>
@@ -75,7 +69,7 @@ export function ResearcherPanel() {
       {s.session && (
         <div className="row wrap" style={{ marginBottom: 10 }}>
           <span style={{ color: '#8a98a5' }}>Pilot jump:</span>
-          {[0, 1, 2, 3, 4, 5].map((i) => (
+          {Array.from({ length: s.session.params.batches }, (_, i) => (
             <button key={i} className="btn small" onClick={() => jump(i)}>
               B{i + 1}
             </button>
@@ -84,7 +78,7 @@ export function ResearcherPanel() {
         </div>
       )}
       <div className="row wrap">
-        <button className="btn small" onClick={download}>Download local backup</button>
+        <button className="btn small" onClick={() => logger.downloadBackup()}>Download local backup</button>
         {s.session && <a className="btn small ghost" href={`/api/export/events.csv?session=${s.session.sessionId}`}>events.csv</a>}
         {s.session && <a className="btn small ghost" href={`/api/export/responses.csv?session=${s.session.sessionId}`}>responses.csv</a>}
       </div>

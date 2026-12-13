@@ -4,6 +4,7 @@
  */
 import { create } from 'zustand'
 import {
+  APP_VERSION,
   ROBOT_POLICY,
   TASK,
   TIMING,
@@ -14,6 +15,9 @@ import {
   type Policy,
   type RobotId,
   type SortingRule,
+  type StudyParams,
+  type Supervision,
+  variantOf,
 } from '../config/study'
 import { translate, binLabel } from '../config/i18n'
 import { makeBatch, type PackageItem } from '../lib/codes'
@@ -21,13 +25,14 @@ import type { Counterbalance } from '../lib/counterbalance'
 import { hashString, mulberry32 } from '../lib/rng'
 import { scheduler } from '../lib/scheduler'
 import { logger } from '../lib/logger'
-import { audio, type LineKey } from '../lib/audio'
+import { audio, listOutputs, type LineKey } from '../lib/audio'
 
 export type Phase =
   | 'setup'
   | 'consent'
   | 'background'
   | 'instructions'
+  | 'trainingIntro'
   | 'training'
   | 'trainingDone'
   | 'batchIntro'
@@ -64,7 +69,19 @@ export interface SessionConfig {
   quality: 'high' | 'low'
   headphonesId: string
   speakersId: string
+  headphonesLabel: string
+  speakersLabel: string
+  /** false only for demo sessions: both roles share one physical output */
+  separateOutputs: boolean
   speakerVolume: number
+  params: StudyParams
+  supervision: Supervision
+  /** preset link or preset the settings came from */
+  preset: string | null
+  /** started from a participant link rather than the researcher screen */
+  viaLink: boolean
+  /** where the participant reported hearing the two test sounds (links only) */
+  audioCheck?: { headphones: string | null; speakers: string | null }
 }
 
 export interface TaskState {
@@ -83,7 +100,7 @@ export interface TaskState {
   returnedAt: number | null
   dropBin: BinId | null
   placed: Record<BinId, string[]>
-  stats: { correctFirstTry: number; errors: number; repeatErrors: number; timeouts: number; helpRequests: number; responses: number; recoveryMs: number[] }
+  stats: { correctFirstTry: number; errors: number; repeatErrors: number; timeouts: number; responses: number; recoveryMs: number[] }
   timerId: number | null
   timerTotal: number
 }
@@ -108,7 +125,6 @@ interface StoreState {
   dragging: boolean
   hoverBin: BinId | null
   paused: boolean
-  pauseReason: 'pause' | 'help' | null
   pausedAt: number
   sceneReady: boolean
 
@@ -126,8 +142,6 @@ interface StoreState {
   packageReturned: () => void
   packageLeft: () => void
   afterBatchQuestions: () => void
-  requestHelp: () => void
-  closeHelp: () => void
   pause: () => void
   resume: () => void
   stopSession: () => void
@@ -155,7 +169,7 @@ export const useStudy = create<StoreState>((set, get) => {
       logger.log('robot_speech_start', {
         line: key,
         channel,
-        onsetLagMs: Math.round(r.startedAt - cueAt),
+        onsetLagMs: Math.round((r.startedAt || r.speakerStartedAt!) - cueAt),
         durationMs: r.durationMs,
         ...logExtra,
       })
@@ -164,8 +178,11 @@ export const useStudy = create<StoreState>((set, get) => {
       logger.log('robot_speech_end', {
         line: key,
         channel,
-        speakerOnsetLagMs: r.speakerStartedAt ? Math.round(r.speakerStartedAt - r.startedAt) : null,
-        audioError: audio.lastError,
+        speakerOnsetLagMs: r.speakerStartedAt && r.startedAt ? Math.round(r.speakerStartedAt - r.startedAt) : null,
+        /** which outputs really played; a public line needs both (5.2) */
+        headphonesPlayed: r.startedAt > 0,
+        speakersPlayed: channel === 'public' ? r.speakerStartedAt != null : null,
+        audioError: r.error ?? audio.lastError,
         ...logExtra,
       })
       return r
@@ -178,7 +195,10 @@ export const useStudy = create<StoreState>((set, get) => {
       const bin = key.slice(8) as BinId
       return l === 'tr' ? `Bu paket ${binLabel('tr', bin).toLowerCase()} konteynere konmalı.` : `That package belongs in the ${binLabel('en', bin).toLowerCase()} container.`
     }
-    if (key === 'greeting') return l === 'tr' ? 'Merhaba. Bu partide size ben yardımcı olacağım.' : 'Hello. I will assist you with this batch.'
+    if (key.startsWith('greeting-')) {
+      const id = key.slice(9)
+      return l === 'tr' ? `Merhaba, ben Asistan ${id}. Bu partide size ben yardımcı olacağım.` : `Hello, I am Assistant ${id}. I will assist you with this batch.`
+    }
     if (key === 'training-greeting') return l === 'tr' ? 'Merhaba. Her partide birimiz çalışma istasyonunda size eşlik edecek.' : 'Hello. In each batch, one of us will join you at the workstation.'
     return ''
   }
@@ -293,11 +313,10 @@ export const useStudy = create<StoreState>((set, get) => {
     dragging: false,
     hoverBin: null,
     paused: false,
-    pauseReason: null,
     pausedAt: 0,
     sceneReady: false,
 
-    t: (key, vars) => translate(lang(), key, vars),
+    t: (key, vars) => translate(lang(), key, vars, get().session?.supervision === 'remote'),
 
     async startSession(cfg) {
       set({ session: cfg })
@@ -307,14 +326,25 @@ export const useStudy = create<StoreState>((set, get) => {
         bystander: cfg.bystander,
         language: cfg.lang,
         cbIndex: cfg.cbIndex,
-        robotOrder: cfg.cb.robotOrder,
-        ruleOrder: cfg.cb.ruleOrder.map((r) => r.id),
+        robotOrder: cfg.cb.robotOrder.slice(0, cfg.params.batches),
+        ruleOrder: cfg.cb.ruleOrder.slice(0, cfg.params.batches).map((r) => r.id),
         dockOrder: cfg.cb.dockOrder,
         captions: cfg.captions,
-        timing: TIMING,
-        task: TASK,
+        quality: cfg.quality,
+        speakerVolume: cfg.speakerVolume,
+        headphones: cfg.headphonesLabel,
+        speakers: cfg.speakersLabel,
+        separateOutputs: cfg.separateOutputs,
+        audioCheck: cfg.audioCheck ?? null,
+        preset: cfg.preset,
+        viaLink: cfg.viaLink,
+        supervision: cfg.supervision,
+        variant: variantOf(cfg.params),
+        timing: { ...TIMING, packageTimeLimitMs: cfg.params.packageTimeLimitMs },
+        task: { ...TASK, packagesPerBatch: cfg.params.packagesPerBatch, trainingPackages: cfg.params.trainingPackages, batches: cfg.params.batches },
         userAgent: navigator.userAgent,
-        appVersion: '0.1.0',
+        screen: `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio}`,
+        appVersion: APP_VERSION,
       })
       await audio.configure({ lang: cfg.lang, headphonesId: cfg.headphonesId, speakersId: cfg.speakersId, speakerVolume: cfg.speakerVolume })
       logger.log('session_start', {
@@ -322,8 +352,24 @@ export const useStudy = create<StoreState>((set, get) => {
         ruleOrder: cfg.cb.ruleOrder.map((r) => r.id).join(','),
         dockOrder: cfg.cb.dockOrder.join(''),
         sinkSupported: audio.sinkSupported,
+        headphones: cfg.headphonesLabel,
+        speakers: cfg.speakersLabel,
+        separateOutputs: cfg.separateOutputs,
+        preset: cfg.preset,
+        variant: variantOf(cfg.params),
         audioError: audio.lastError,
       })
+      // a device unplugged mid-session would silently change the manipulation
+      if (cfg.separateOutputs) {
+        navigator.mediaDevices.ondevicechange = async () => {
+          const { devices } = await listOutputs()
+          const has = (id: string) => id === 'default' || devices.some((d) => d.deviceId === id)
+          const headphones = has(cfg.headphonesId)
+          const speakers = has(cfg.speakersId)
+          if (!headphones || !speakers) audio.lastError = `${headphones ? 'speakers' : 'headphones'} disconnected`
+          logger.log('audio_devices_changed', { headphonesConnected: headphones, speakersConnected: speakers })
+        }
+      }
       get().setPhase('consent')
     },
 
@@ -335,7 +381,7 @@ export const useStudy = create<StoreState>((set, get) => {
     startTraining() {
       const s = get().session!
       const rng = mulberry32(hashString(`${s.participantId}|training`))
-      const items = makeBatch(rng, TRAINING_RULE, TASK.trainingPackages, 'practice')
+      const items = makeBatch(rng, TRAINING_RULE, s.params.trainingPackages, 'practice')
       logger.context = { batch: 0, robot: 'T', policy: null }
       logger.log('training_start', { rule: TRAINING_RULE.id, codes: items.map((i) => i.code) })
       set({
@@ -359,9 +405,9 @@ export const useStudy = create<StoreState>((set, get) => {
       const rule = s.cb.ruleOrder[i]
       const policy = ROBOT_POLICY[robot]
       const rng = mulberry32(hashString(`${s.participantId}|batch${i + 1}|${rule.id}`))
-      const items = makeBatch(rng, rule, TASK.packagesPerBatch, `b${i + 1}`)
+      const items = makeBatch(rng, rule, s.params.packagesPerBatch, `b${i + 1}`)
       logger.context = { batch: i + 1, robot, policy }
-      logger.log('batch_start', { rule: rule.id, rulePosition: rule.position, codes: items.map((x) => `${x.code}:${x.correctBin}`) })
+      logger.log('batch_start', { rule: rule.id, rulePosition: rule.position, ruleMap: rule.map, codes: items.map((x) => `${x.code}:${x.correctBin}`) })
       const prev = get().activeRobot
       set({ phase: 'batch', task: newTask('batch', i, robot, policy, rule, items), feedback: null })
       if (prev && prev !== robot) {
@@ -386,7 +432,7 @@ export const useStudy = create<StoreState>((set, get) => {
       patchTask({ stage: 'greeting' })
       setGaze(id, { kind: 'participant' })
       scheduler.after(500, () => {
-        speak(id, t.mode === 'training' ? 'training-greeting' : 'greeting', 'headphones').then(() => {
+        speak(id, id === 'T' ? 'training-greeting' : `greeting-${id}`, 'headphones').then(() => {
           setGaze(id, { kind: 'neutral' })
           scheduler.after(500, presentNext)
         })
@@ -398,8 +444,9 @@ export const useStudy = create<StoreState>((set, get) => {
       const item = current()
       if (!t || !item || t.stage !== 'arriving') return
       const presentedAt = logger.now()
-      const timerId = scheduler.after(TIMING.packageTimeLimitMs, onTimeout)
-      patchTask({ stage: 'ready', presentedAt, timerId, timerTotal: TIMING.packageTimeLimitMs })
+      const limit = get().session!.params.packageTimeLimitMs
+      const timerId = scheduler.after(limit, onTimeout)
+      patchTask({ stage: 'ready', presentedAt, timerId, timerTotal: limit })
       logger.log('package_presented', {
         packageId: item.id,
         index: t.idx + 1,
@@ -447,7 +494,7 @@ export const useStudy = create<StoreState>((set, get) => {
         rtMs: Math.round(now - t.presentedAt),
         sinceErrorMs: t.errorAt != null ? Math.round(now - t.errorAt) : null,
       })
-      audio.sfx('drop')
+      scheduler.after(TIMING.dropMs - 20, () => audio.sfx('drop')) // lands with the package
 
       if (correct) {
         const stats = { ...t.stats }
@@ -464,11 +511,11 @@ export const useStudy = create<StoreState>((set, get) => {
           })
         }
         patchTask({ stage: 'inBin', dropBin: bin, timerId: null, stats })
-        scheduler.after(140, () => {
+        scheduler.after(TIMING.dropMs + 20, () => {
           audio.sfx('correct')
           showFeedback({ kind: 'correct', bin }, 1100)
         })
-        scheduler.after(520, () => {
+        scheduler.after(TIMING.dropMs + 140, () => {
           const cur = get().task!
           patchTask({ placed: { ...cur.placed, [bin]: [...cur.placed[bin], item.code] }, dropBin: null })
           finishPackage()
@@ -509,7 +556,7 @@ export const useStudy = create<StoreState>((set, get) => {
 
     afterBatchQuestions() {
       const i = get().batchIndex
-      if (i < 5) get().showBatchIntro(i + 1)
+      if (i < get().session!.params.batches - 1) get().showBatchIntro(i + 1)
       else {
         logger.context = { batch: null, robot: null, policy: null }
         set({ activeRobot: null, task: null })
@@ -517,38 +564,18 @@ export const useStudy = create<StoreState>((set, get) => {
       }
     },
 
-    requestHelp() {
-      const s = get()
-      if (s.paused || !s.task || (s.phase !== 'batch' && s.phase !== 'training')) return
-      scheduler.pause()
-      const t = s.task
-      patchTask({ stats: { ...t.stats, helpRequests: t.stats.helpRequests + 1 } })
-      set({ paused: true, pauseReason: 'help', pausedAt: performance.now() })
-      if (s.activeRobot) setGaze(s.activeRobot, { kind: 'participant' })
-      logger.log('help_request', { packageId: current()?.id, stage: t.stage })
-    },
-
-    closeHelp() {
-      const s = get()
-      if (s.pauseReason !== 'help') return
-      logger.log('help_closed', { durationMs: Math.round(performance.now() - s.pausedAt) })
-      if (s.activeRobot) setGaze(s.activeRobot, { kind: 'neutral' })
-      set({ paused: false, pauseReason: null })
-      scheduler.resume()
-    },
-
     pause() {
       if (get().paused) return
       scheduler.pause()
-      set({ paused: true, pauseReason: 'pause', pausedAt: performance.now() })
+      set({ paused: true, pausedAt: performance.now() })
       logger.log('pause')
     },
 
     resume() {
       const s = get()
-      if (s.pauseReason !== 'pause') return
+      if (!s.paused) return
       logger.log('resume', { durationMs: Math.round(performance.now() - s.pausedAt) })
-      set({ paused: false, pauseReason: null })
+      set({ paused: false })
       scheduler.resume()
     },
 
@@ -556,7 +583,7 @@ export const useStudy = create<StoreState>((set, get) => {
       scheduler.clearAll()
       logger.log('session_stopped', { phase: get().phase })
       logger.setStatus('stopped')
-      set({ phase: 'stopped', paused: false, pauseReason: null, task: null, activeRobot: null, speaking: null })
+      set({ phase: 'stopped', paused: false, task: null, activeRobot: null, speaking: null })
     },
 
     finishStudy() {
@@ -588,7 +615,7 @@ function newTask(mode: TaskState['mode'], batchIndex: number, robot: ActorId, po
     returnedAt: null,
     dropBin: null,
     placed: emptyPlaced(),
-    stats: { correctFirstTry: 0, errors: 0, repeatErrors: 0, timeouts: 0, helpRequests: 0, responses: 0, recoveryMs: [] },
+    stats: { correctFirstTry: 0, errors: 0, repeatErrors: 0, timeouts: 0, responses: 0, recoveryMs: [] },
     timerId: null,
     timerTotal: TIMING.packageTimeLimitMs,
   }

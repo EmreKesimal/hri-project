@@ -14,10 +14,10 @@ export function BinChip({ bin, children }: { bin: BinId; children?: React.ReactN
   )
 }
 
-export function RuleMapping({ rule, compact = false }: { rule: SortingRule; compact?: boolean }) {
+function RuleMapping({ rule }: { rule: SortingRule }) {
   const lang = useLang()
   return (
-    <div className={`rule-map ${compact ? 'compact' : ''}`}>
+    <div className="rule-map">
       {BINS.map((b) => (
         <div key={b} className="rule-row">
           <span className="rule-char mono">{rule.map[b]}</span>
@@ -62,6 +62,7 @@ export function RuleCard({ rule, seedKey }: { rule: SortingRule; seedKey: string
           <BinChip bin={example.bin}>{t('exampleGoesTo', { bin: binLabel(lang, example.bin).toLowerCase() })}</BinChip>
         </div>
       </div>
+      <p className="rule-remember">{t('ruleRemember')}</p>
     </div>
   )
 }

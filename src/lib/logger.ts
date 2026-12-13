@@ -1,7 +1,8 @@
 /**
  * Event logger (proposal 5.6): pseudonymous, timestamped, event-level logs.
  * Every event is written to localStorage first (local backup, section 8) and
- * then flushed to the local SQLite server in small batches.
+ * then flushed to the SQLite server in small batches. Everything that could
+ * not be delivered stays queued and is retried until the page is closed.
  */
 export interface SessionMeta {
   sessionId: string
@@ -36,6 +37,10 @@ class Logger {
   private queue: LogEvent[] = []
   private flushing = false
   private timer: number | null = null
+  /** session row not stored by the server yet (always sent first) */
+  private metaPending = false
+  /** answers and status changes waiting for delivery, in order */
+  private outbox: { url: string; body: unknown }[] = []
   private listeners = new Set<Listener>()
   online = true
   /** Current context added to every event. */
@@ -54,13 +59,16 @@ class Logger {
     this.seq = 0
     this.t0 = performance.now()
     this.queue = []
+    this.outbox = []
+    this.metaPending = true
     try {
       localStorage.setItem(`${LS_PREFIX}session:${meta.sessionId}`, JSON.stringify(meta))
     } catch {}
-    this.post('/api/sessions', meta).catch(() => this.setOnline(false))
+    void this.flush()
     if (this.timer) clearInterval(this.timer)
     this.timer = window.setInterval(() => this.flush(), 1500)
-    window.addEventListener('beforeunload', () => this.flush(true))
+    window.removeEventListener('pagehide', this.beacon)
+    window.addEventListener('pagehide', this.beacon)
   }
 
   log(type: string, data: Record<string, unknown> = {}): LogEvent | null {
@@ -95,35 +103,39 @@ class Logger {
       localStorage.setItem(key, JSON.stringify(prev))
     } catch {}
     this.log('questionnaire_submitted', { kind, answers })
-    for (let attempt = 0; attempt < 3; attempt++) {
-      try {
-        await this.post('/api/responses', body)
-        this.setOnline(true)
-        return
-      } catch {
-        this.setOnline(false)
-        await new Promise((r) => setTimeout(r, 800))
-      }
-    }
+    this.outbox.push({ url: '/api/responses', body })
+    await this.flush()
   }
 
   async setStatus(status: string) {
     if (!this.meta) return
+    this.outbox.push({ url: '/api/sessions/status', body: { sessionId: this.meta.sessionId, status } })
     await this.flush()
-    this.post('/api/sessions/status', { sessionId: this.meta.sessionId, status }).catch(() => {})
   }
 
-  async flush(beacon = false) {
-    if (!this.queue.length || this.flushing) return
-    const batch = this.queue.slice(0, 200)
-    if (beacon && navigator.sendBeacon) {
-      navigator.sendBeacon('/api/events', new Blob([JSON.stringify({ events: this.queue })], { type: 'application/json' }))
-      return
-    }
+  /** Last attempt while the page closes; the server ignores events it already has. */
+  private beacon = () => {
+    if (this.queue.length && !this.metaPending) navigator.sendBeacon?.('/api/events', new Blob([JSON.stringify({ events: this.queue.slice(0, 200) })], { type: 'application/json' }))
+    for (const o of this.outbox) navigator.sendBeacon?.(o.url, new Blob([JSON.stringify(o.body)], { type: 'application/json' }))
+  }
+
+  async flush() {
+    if (this.flushing || !this.meta || !this.status().pending) return
     this.flushing = true
     try {
-      await this.post('/api/events', { events: batch })
-      this.queue.splice(0, batch.length)
+      if (this.metaPending) {
+        await this.post('/api/sessions', this.meta)
+        this.metaPending = false
+      }
+      while (this.queue.length) {
+        const batch = this.queue.slice(0, 200)
+        await this.post('/api/events', { events: batch })
+        this.queue.splice(0, batch.length)
+      }
+      while (this.outbox.length) {
+        await this.post(this.outbox[0].url, this.outbox[0].body)
+        this.outbox.shift()
+      }
       this.setOnline(true)
     } catch {
       this.setOnline(false)
@@ -134,7 +146,7 @@ class Logger {
   }
 
   private async post(url: string, body: unknown) {
-    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) })
     if (!r.ok) throw new Error(`HTTP ${r.status}`)
     return r.json()
   }
@@ -146,12 +158,16 @@ class Logger {
     }
   }
 
+  status() {
+    return { online: this.online, pending: this.queue.length + this.outbox.length + (this.metaPending ? 1 : 0), total: this.seq }
+  }
+
   subscribe(fn: Listener) {
     this.listeners.add(fn)
-    return () => this.listeners.delete(fn)
+    return () => void this.listeners.delete(fn)
   }
   private emit() {
-    const s = { online: this.online, pending: this.queue.length, total: this.seq }
+    const s = this.status()
     this.listeners.forEach((l) => l(s))
   }
 
@@ -162,6 +178,15 @@ class Logger {
     const responses = JSON.parse(localStorage.getItem(`${LS_PREFIX}responses:${sessionId}`) || '[]')
     const session = JSON.parse(localStorage.getItem(`${LS_PREFIX}session:${sessionId}`) || 'null')
     return { session, events, responses }
+  }
+
+  downloadBackup() {
+    const data = this.exportLocal()
+    if (!data) return
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+    a.download = `backup-${this.sessionId}.json`
+    a.click()
   }
 }
 

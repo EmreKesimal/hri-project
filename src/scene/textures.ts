@@ -35,6 +35,13 @@ function memo(key: string, make: () => THREE.Texture) {
   return t
 }
 
+/** Frees the label of a package that is no longer in the scene (about 3 MB of GPU memory each). */
+export function releaseLabelTexture(code: string) {
+  const key = `label-${code}`
+  cache.get(key)?.dispose()
+  cache.delete(key)
+}
+
 /** Polished warehouse concrete with stains, aggregate speckles and saw-cut joints. */
 export function concreteTexture() {
   return memo('concrete', () => {

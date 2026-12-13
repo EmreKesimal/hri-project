@@ -1,6 +1,6 @@
 /**
  * setTimeout wrapper that can be paused/resumed as a whole (participant
- * pause, "show rule" help overlay). Remaining times are preserved.
+ * pause). Remaining times are preserved.
  */
 type Timer = { fn: () => void; due: number; remaining: number; handle: number | null }
 
