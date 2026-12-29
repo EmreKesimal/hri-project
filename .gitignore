@@ -1,6 +1,13 @@
-node_modules
-dist
-data/*.sqlite*
+# dependencies and build output
+node_modules/
+dist/
 *.tsbuildinfo
-.playwright-mcp
+
+# local study database (the published export is in analysis/data)
+/data/
+
+# environment
+.env
+.venv/
+__pycache__/
 .DS_Store

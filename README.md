@@ -1,114 +1,138 @@
-# Who Needs to Know? — Packing Station Simulation
+# Who Needs to Know?
 
-AID 466 Human–Robot Interaction term project. A browser-based 3D packing station in which participants sort packages while three visually identical robot assistants respond to errors with **public**, **private** or **no verbal** correction (see `HRI_Proposal.pdf`).
+**Public, private and silent error correction in human–robot interaction**
 
-## Run it
+AID 466 Human–Robot Interaction, term project by Kinda Kutkut and Muhammet Emre Kesimal
+
+A robot that notices a mistake has to decide who else gets to hear about it. In this study, participants sort packages at a simulated 3D packing station while three visually identical robots respond to their errors in different ways. This repository contains the simulation, the data of 20 participants and the analysis. The study plan is in the [project proposal](docs/HRI_Proposal.pdf).
+
+![The sorting task: a package with an 18-character code, three containers and Assistant A at the workstation](docs/images/sorting-task.jpg)
+
+## Study design
+
+| Robot | Policy | Response to an error |
+|---|---|---|
+| **A** | Public | Names the correct container through the headphones **and** the speakers |
+| **B** | Private | Says the same sentence through the headphones **only** |
+| **C** | Silent | Looks at the misplaced package and says nothing |
+
+The design is 3 × 2 mixed: robot policy varies within subjects, and the presence of a human bystander varies between subjects.
+
+- **RQ1:** How does the response affect embarrassment and perceived respect?
+- **RQ2:** Does a bystander change the difference between public and private correction?
+- **RQ3:** How is a robot that notices an error but stays silent evaluated, compared with robots that correct?
+
+## Results
+
+20 participants, 10 per bystander group. Values are means over the participants who have both ratings, *p* values are Holm-corrected over the seven comparisons.
+
+| Hypothesis | Comparison | Means | Difference [95% CI] | *p* |
+|---|---|---|---|---|
+| H1 | Embarrassment (0–100), public vs. private | 59.4 vs. 25.2 | 34.2 [23.0, 45.3] | < .001 |
+| H1 | Respect (1–7), private vs. public | 6.3 vs. 4.2 | 2.1 [1.3, 3.0] | < .001 |
+| H2 | Public − private embarrassment gap, bystander vs. none | 46.3 vs. 23.3 | 23.0 [2.8, 43.2] | .028 |
+| H3 | Helpfulness (1–7), private vs. silent | 6.8 vs. 3.5 | 3.3 [2.0, 4.6] | < .001 |
+| H3 | Competence (1–7), private vs. silent | 6.8 vs. 4.8 | 2.0 [1.2, 2.8] | < .001 |
+| H3 | Social exposure (1–7), public vs. silent | 5.4 vs. 1.2 | 4.2 [3.5, 4.9] | < .001 |
+| H3 | Social exposure (1–7), private vs. silent | 2.2 vs. 1.2 | 1.0 [0.3, 1.7] | .021 |
+
+15 participants would choose the private robot for future work, 3 the silent one and 2 the public one.
+
+![Embarrassment, respect and social exposure per robot policy](analysis/figures/01_reactions.png)
+
+![Embarrassment gap between public and private correction, with and without a bystander](analysis/figures/03_bystander.png)
+
+The sample is small and the results are exploratory. The bystander effect (H2) is the least certain: without participant L09, who made by far the most errors, it drops to 19.7 points with an uncorrected *p* of .0503. All figures are in [`analysis/figures`](analysis/figures).
+
+## Run the simulation
+
+Requires [Node.js](https://nodejs.org) 22.13 or newer, and Chrome or Edge on a laptop or desktop computer.
 
 ```bash
 npm install
-npm run dev          # API + SQLite on :5174, app on http://localhost:5173
+npm start            # builds, then serves the study on http://127.0.0.1:5174
 ```
 
-For lab sessions use the production build (faster, single process):
+For development, or on Windows, use `npm run dev`: it starts the API on port 5174 and the app with live reload on http://localhost:5173.
+
+The first screen is the researcher setup. Connect headphones, press *Detect audio devices* and check both outputs with *Test both (Robot A)*. A session needs two separate outputs, because that is what distinguishes public from private correction. To look around without headphones, mark the session as a demo session.
+
+## Reproduce the analysis
+
+Requires Python 3.9 or newer.
 
 ```bash
-npm start            # builds, then serves app + API on http://127.0.0.1:5174
+pip install -r analysis/requirements.txt
+python analysis/analyze.py
 ```
 
-Use **Chrome or Edge**: only these browsers let the page pick separate audio outputs (headphones vs. room speakers).
+This prints every statistic and redraws the figures from the three files in `analysis/data`:
 
-**Audio:** connect the headphones, press *Detect audio devices* on the setup screen, check that headphones and speakers are two different devices, and press *Test both (Robot A)*. A session can only start with two different outputs, unless it is marked as a demo session (logged as `separateOutputs: false`).
-
-To try things out without touching the study database, run `STUDY_DATA_DIR=/tmp/hri-test npm run dev`.
-
-## Online version
-
-Runs at **https://hri.46.224.188.250.sslip.io** (temporary address) on the shared Hetzner server.
-
-| Address | Who | What |
+| File | One row per | Content |
 |---|---|---|
-| `/s/<preset>` | participants | start page with sound check, then the study with that preset's settings |
-| `/admin` | us (password) | preset links, sessions, exports |
-| `/` | us (password) | researcher setup, for sessions we run ourselves |
+| `sessions.csv` | session | condition, counterbalancing and every setting the session ran with (`cfg_*`) |
+| `responses.csv` | questionnaire answer | background, batch ratings, robot ratings, preference, manipulation checks |
+| `events.csv` | logged event | placements, robot responses, speech and gaze timing, feedback, recovery times |
 
-- **Presets** are predetermined settings (`server/presets.mjs` holds the first four: `remote`, `lab`, `lab-bystander`, `demo`). One link can be used by any number of people. Participants get IDs `L01`, `L02`, … and the least-used robot/rule order of that preset automatically; sessions from the researcher screen keep `P01`, `P02`, …
-- A preset sets language, place (beside the participant / remote), bystander, time per package, packages per batch, 3 or 6 batches, practice length, order, captions, graphics and speaker volume. Participants only choose their headphones and speakers and confirm by listening. Without two different outputs a session can only start if the preset allows it (`separateOutputs: false` in the data).
-- Every session stores the settings it ran with (`cfg_*` columns in `sessions.csv`). `cfg_variant` is `standard` only if the task is the study task; **do not pool `custom` sessions with it**. The place is in `cfg_supervision`, what the participant heard in `cfg_audioCheck_*`.
-- In remote sessions the texts do not mention a researcher, and "Not controlled" bystander presets ask at the end whether someone was nearby.
-- Nothing is lost when the connection drops: events, answers and the session row are retried until delivered, and the last page tells link participants when they can close it. A reload starts over.
+Participants appear only under pseudonymous IDs (`L01`–`L20`).
 
-Password (stays on the server):
+## A session, step by step
 
-```bash
-ssh root@46.224.188.250 grep ADMIN_PASSWORD /opt/hri/.env
-```
+1. **Consent, background questions, instructions and headphone check.**
+2. **Practice:** a rule card and 4 packages with an unlabeled practice robot that never comments on errors.
+3. **Six batches of 8 packages.** Each batch has a new sorting rule and one of the three robots; every robot assists twice. The rule is shown before the batch and hidden while sorting. Each package has a time limit of 8 seconds.
+4. **Ratings after each batch in which the robot responded:** respect, social exposure and embarrassment. A batch without errors has no robot response, so it is logged but not rated.
+5. **Final questionnaire:** adapted RoSAS competence items, helpfulness and respectfulness for each robot, the preferred assistant with a reason, and manipulation checks. The debrief follows.
 
-Update (build on the Mac, never on the server; do not do it during a session):
+| Rule card before a batch | Ratings after a batch |
+|---|---|
+| ![Rule card with a worked example](docs/images/rule-card.jpg) | ![Questions about respect, exposure and embarrassment](docs/images/batch-rating.jpg) |
 
-```bash
-npm run build && rsync -rlt --delete dist server root@46.224.188.250:/opt/hri/app/ && ssh root@46.224.188.250 'chown -R root:root /opt/hri/app && chmod -R u=rwX,go=rX /opt/hri/app && docker restart hri-study'
-```
+Participants can pause or stop at any time. All participant texts and robot speech are available in English and Turkish.
 
-Data is in `/opt/hri/data` with a daily copy in `backups/` (14 days, same disk, so also download `all.json` from `/admin` now and then). `deploy/docker-compose.yml` limits the container to 256 MB memory and half a CPU, the server refuses writes above 300 MB of data, and it has no open ports. To remove it after the study: export the data, then
+### Robot behaviour
 
-```bash
-ssh root@46.224.188.250 'cd /opt/hri && docker compose down && rm -rf /opt/hri'
-```
+The robots are fully scripted and differ only in speech and its audio channel. They share the same body, voice, wording and gaze, and respond only to the first error on a package.
 
-## Session flow (proposal 5.4)
-
-1. **Researcher setup** (first screen): pseudonymous ID, counterbalance index, bystander condition (manual or random, with running group counts), language (EN/TR), audio outputs, test buttons, captions, graphics quality.
-2. **Consent → background questions → instructions + headphone check**
-3. **Practice:** rule card, then 4 packages with an unlabeled practice robot. Errors get standard feedback only.
-4. **6 batches × 8 packages:** each batch starts with a new rule card and a worked example. The rule is not visible while sorting; 8 s per package. Robot order is A/B/C twice and never repeats back to back.
-5. **After each batch with a robot response:** respect (1–7), social exposure (1–7) and, last, embarrassment (0–100 scale, no preset thumb). If no response was triggered, this is logged and no rating is asked.
-6. **Post-study:** adapted RoSAS competence items plus helpful/respectful for each robot, each with a one-line definition (in counterbalanced order), preferred assistant with a reason, manipulation checks, then the debrief.
-
-A pause/stop button is always visible. **Ctrl+Shift+R** opens a hidden researcher panel with logging status, pilot shortcuts (jump to batch 1–6 or the post-study) and a local backup download.
-
-## Robot policies (scripted, `src/config/study.ts` → `TIMING`)
-
-| t after wrong drop | A – public | B – private | C – silent |
+| Time after the wrong drop | A, public | B, private | C, silent |
 |---|---|---|---|
-| +450 ms | gaze at the misplaced package | same | same |
-| +1200 ms | turns to participant, speaks on **headphones + speakers** | same line, **headphones only** | returns to neutral at +1550 ms |
-| +4200 ms | standard feedback, package returns for re-sort | same | same |
+| 0.45 s | looks at the misplaced package | same | same |
+| 1.2 s | turns to the participant and speaks on headphones and speakers | same, headphones only | looks away at 1.55 s |
+| 4.2 s | the interface shows standard feedback and the package returns | same | same |
 
-The gaze is identical for all three robots, so only the speech and its audio channel differ. The robots respond to the first error on a package only. All robots, including C, introduce themselves through the headphones when they arrive ("Hello, I am Assistant A. I will assist you with this batch."); only the letter differs.
+Robot order cycles through all six permutations and sorting rules follow a Williams Latin square ([`counterbalance.ts`](src/lib/counterbalance.ts)). Package codes are seeded from the participant ID, so the packages of every session can be reproduced.
 
 ## Deviations from the proposal
 
-Decided after the first pilot sessions (app version 0.2.0); to be amended in the proposal or reported as limitations:
+- **On-screen position is not balanced** (section 5.4). The robots always stand A, B, C from left to right, so position is confounded with the robot label. Batch order is counterbalanced.
+- **The bystander condition was not randomized** (5.4). It was set by the link used to start the session, and a member of the team acted as the bystander.
+- **Laptop speakers** replaced separate room speakers (5.2).
+- **Help requests were not measured** (5.5–5.7). The rule is hidden while sorting and there is no way to ask for it.
+- **Data was collected on the team's own password-protected server** instead of a university-approved location (6).
 
-- **On-screen position is not balanced** (5.4). Robots always stand A, B, C from left to right, so position is confounded with the robot label. Batch order is still counterbalanced.
-- **Help requests are not measured** (abstract, 5.5–5.7). The rule is hidden while sorting and there is no "Show rule" button.
+## Project structure
 
-Added with the online version (0.3.0):
+```
+analysis/          statistics script, study data and figures
+docs/              proposal and screenshots
+public/audio/      recorded robot speech (English and Turkish)
+scripts/           generates the robot speech with macOS voices (npm run voices)
+server/            Node.js API with an SQLite database, no dependencies
+src/
+  config/          sorting rules, timings, layout and all participant texts
+  lib/             audio routing, logging, counterbalancing, package codes
+  scene/           3D packing station and robots
+  state/           state machine of the session, the task and the robots
+  ui/              questionnaires, participant screens and researcher pages
+tools/             page for checking the audio routing during development
+```
 
-- **Own laptops and remote sessions** (5.1 "supervised, on-campus participant study", 6 "A researcher will supervise each session"). We prefer to sit next to participants and act as the bystander, but remote sessions are possible and marked `remote`.
-- **The computer's own speakers** stand in for room speakers (5.2) on participants' laptops.
-- **Bystander not randomized** (5.4) in link sessions: the preset decides, and remote sessions are `uncontrolled`. These cannot be used for RQ2/H2.
-- **30–40 people** instead of N = 20 (5.3), and data on our own server instead of a university-approved location (6).
+Built with React, TypeScript, Vite, Three.js (React Three Fiber) and Zustand.
 
-Sessions recorded with version 0.1.0 used other rule mappings, a 10 s limit, a visible rule and a less accurate drop target, and should not be pooled with later ones.
+The main settings are in [`src/config/study.ts`](src/config/study.ts). Sessions that change the task settings are marked `custom` in the data and should not be pooled with the `standard` ones; all 20 sessions here are `standard`.
 
-## Configuration
+### Storage and online use
 
-- `src/config/study.ts`: rules, timings, batch size, layout, policy mapping. `StudyParams` are the task settings that presets can change.
-- `server/presets.mjs`: limits and first presets of the online version.
-- `src/config/i18n.ts`: all participant text in English and Turkish.
-- `scripts/generate-voices.mjs`: robot speech (`npm run voices` regenerates it with the macOS voices Samantha and Yelda; `npm run voices -- greeting` only the introductions). To use studio recordings, put files with the same names in `public/audio/<lang>/`.
-- Counterbalancing (`src/lib/counterbalance.ts`): robot order cycles through all 6 permutations, rules follow a Williams Latin square. Robots always stand A, B, C from left to right. The default index is participant number − 1.
-- Package codes are seeded from the participant ID, so they are reproducible.
+New sessions are stored in `data/study.sqlite`, which is not part of the repository. The setup screen links to the CSV exports. Set `STUDY_DATA_DIR` to keep test runs in a separate folder.
 
-## Data
-
-Stored in `data/study.sqlite`. In the lab version the server binds to 127.0.0.1 only; it refuses any other address unless `ADMIN_PASSWORD` is set. Every event is also backed up in the browser's localStorage.
-
-- Exports: `/api/export/events.csv`, `responses.csv`, `sessions.csv`, `all.json` (add `?session=<id>` for one session). Linked from the setup screen.
-- Key event types: `package_presented`, `placement` (rtMs, attempt, correct), `robot_response_triggered`, `robot_gaze_start/end`, `robot_speech_start/end` (channel, onset lag), `feedback_shown`, `recovery` (recoveryMs, resortMs), `package_timeout`, `audio_devices_changed`, `batch_end`, `pause/resume`, `session_stopped`.
-- Response kinds: `background`, `batch_rating`, `robot_rating`, `preference`, `manipulation_check`.
-
-## Graphics load
-
-The scene renders at 60 fps only while something is moving (package, robot, drag), 30 fps while a package waits, and 4–15 fps behind cards and pauses (`src/scene/activity.ts`). Task and robot timings use the wall clock and do not depend on the frame rate. Use the same graphics quality for all participants.
+By default the server accepts connections only from the same computer. With `ADMIN_PASSWORD` and `HOST` set it can run online behind an HTTPS proxy: participants open a link with predetermined settings (`/s/<preset>`), while the setup, `/admin` and the exports require the password.
