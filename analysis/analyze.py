@@ -45,8 +45,7 @@ def wide(frame, column):
 
 
 # One row per participant
-background = responses.query("kind=='background'").set_index('id')
-people = sessions.set_index('id').join(background[['age', 'gender', 'gaming', 'robotExperience']])
+people = sessions.set_index('id')
 
 # Ratings after each batch, and ratings of each robot after the task
 batch_ratings = responses.query("kind=='batch_rating'").copy()
@@ -81,10 +80,8 @@ people['gap'] = embarrassment.A - embarrassment.B  # public minus private
 # ---------------------------------------------------------------------------
 # Sample
 # ---------------------------------------------------------------------------
-print(people[['bystander', 'gender', 'practice', 'fail', 'rtMs', 'emb', 'gap']].round(2))
-for g in ['gender', 'bystander', 'gaming', 'language', 'robotExperience']:
-    print(people.groupby(g)[['fail', 'rtMs', 'emb', 'gap']].agg(['mean', 'count']).round(2))
-print(pd.crosstab(people.gender, people.bystander), people.age.describe())
+print(people[['bystander', 'practice', 'fail', 'rtMs', 'emb', 'gap']].round(2))
+print(people.groupby('bystander')[['fail', 'rtMs', 'emb', 'gap']].agg(['mean', 'count']).round(2))
 
 
 # ---------------------------------------------------------------------------
@@ -108,10 +105,10 @@ def test(label, a, b, paired=True):
     return res.pvalue
 
 
-def group(column, by='bystander', level='present'):
-    """Between-subjects comparison of one participant-level column."""
-    member = people[by] == level
-    return test(by + ' ' + column, people.loc[member, column], people.loc[~member, column], False)
+def group(column):
+    """Compare one participant-level column with and without a bystander."""
+    member = people.bystander == 'present'
+    return test('bystander ' + column, people.loc[member, column], people.loc[~member, column], False)
 
 
 # The first six comparisons and the bystander effect (H2) form the Holm family
@@ -139,8 +136,6 @@ print('Holm in original order', holm[order.argsort()])
 
 for c in ['emb', 'fail', 'rtMs']:
     group(c)
-for c in ['emb', 'gap', 'fail', 'rtMs']:
-    group(c, 'gender', 'woman')
 print('preference', responses.preferredRobot.value_counts(), responses.filter(regex='^correct').sum())
 print('emb by group', embarrassment.groupby(people.bystander).agg(['mean', 'count']))
 
@@ -182,9 +177,6 @@ for skip in [['L09'], ['L08'], ['L03', 'L09', 'L10']]:
     rest = people.drop(skip)
     for c in ['gap', 'fail']:
         test(str(skip) + c, rest[rest.bystander == 'present'][c], rest[rest.bystander == 'absent'][c], False)
-for c in ['age', 'robotExperience']:
-    for y in ['emb', 'fail', 'rtMs', 'gap']:
-        print(c, y, stats.spearmanr(people[c], people[y], nan_policy='omit'))
 
 # ---------------------------------------------------------------------------
 # Behaviour after a correction

@@ -70,11 +70,11 @@ This prints every statistic and redraws the figures from the three files in `ana
 
 | File | One row per | Content |
 |---|---|---|
-| `sessions.csv` | session | condition, counterbalancing and every setting the session ran with (`cfg_*`) |
-| `responses.csv` | questionnaire answer | background, batch ratings, robot ratings, preference, manipulation checks |
+| `sessions.csv` | session | condition, counterbalancing and the study settings the session ran with (`cfg_*`) |
+| `responses.csv` | questionnaire answer | batch ratings, robot ratings, preference, manipulation checks |
 | `events.csv` | logged event | placements, robot responses, speech and gaze timing, feedback, recovery times |
 
-Participants appear only under pseudonymous IDs (`L01`–`L20`).
+Participants appear only under pseudonymous IDs (`L01`–`L20`). The published files are a reduced version of the exports: background answers, language, free-text answers, clock times and device details are left out.
 
 ## A session, step by step
 
